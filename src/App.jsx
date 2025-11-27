@@ -23,12 +23,17 @@ export default function App() {
   const MOCK_DATA = {
     licenses: [
         { licenseId: 1, productName: "Visual Studio 2022", vendor: "Microsoft", licenseType: "Per-Device", totalEntitlements: 2, cost: 500, expiryDate: "2025-12-31" },
-        { licenseId: 2, productName: "Adobe CC", vendor: "Adobe", licenseType: "Subscription", totalEntitlements: 5, cost: 1200, expiryDate: "2024-01-15" } // Expired example
+        { licenseId: 2, productName: "Adobe CC", vendor: "Adobe", licenseType: "Subscription", totalEntitlements: 5, cost: 1200, expiryDate: "2024-01-15" }
     ],
     devices: [{ deviceId: 1, hostname: "DEV-LAPTOP-01", deviceType: "Laptop", os: "Windows 11", ownerUserId: "jane@corp.com", installations: [{ productName: "Visual Studio 2022" }] }],
-    compliance: [{ productName: "Visual Studio 2022", licenseType: "Per-Device", totalEntitlements: 2, usedLicenses: 1, status: "Compliant", gap: 1 }],
+    compliance: [
+        { productName: "Visual Studio 2022", licenseType: "Per-Device", totalEntitlements: 2, usedLicenses: 3, status: "Under-licensed", gap: -1 },
+        { productName: "Adobe CC", licenseType: "Subscription", totalEntitlements: 5, usedLicenses: 0, status: "Unused", gap: 5 }
+    ],
     alerts: [],
-    renewals: [{ taskId: 1, status: "Pending", assignedTo: "finance@corp.com", dueDate: "2025-06-01", costEstimate: 5000 }]
+    renewals: [
+        { taskId: 1, licenseId: 1, status: "QuoteRequested", assignedTo: "finance@corp.com", dueDate: "2025-06-01", costEstimate: 5000, quoteReference: "QT-2024-999" }
+    ]
   };
 
   const fetchData = async () => {
@@ -36,11 +41,10 @@ export default function App() {
     setError(null);
     try {
       if (DEMO_MODE) {
-        // Only load mock data if arrays are empty (to preserve local edits in demo mode)
         if(licenses.length === 0) setLicenses(MOCK_DATA.licenses);
         if(devices.length === 0) setDevices(MOCK_DATA.devices);
         setComplianceReport(MOCK_DATA.compliance);
-        setRenewals(MOCK_DATA.renewals);
+        if(renewals.length === 0) setRenewals(MOCK_DATA.renewals);
       } else {
         const licRes = await fetch(`${API_ROOT}/inventory/licenses`);
         const devRes = await fetch(`${API_ROOT}/inventory/devices`);
@@ -94,6 +98,8 @@ export default function App() {
     .btn.outline { background: white; border: 1px solid var(--border); color: var(--text); }
     .btn.danger { background: #fee2e2; color: #dc2626; border: 1px solid #fecaca; } 
     .btn.danger:hover { background: #fecaca; }
+    .btn.success { background: #dcfce7; color: #15803d; border: 1px solid #bbf7d0; }
+    .btn.success:hover { background: #bbf7d0; }
     .btn.sm { padding: 0.25rem 0.5rem; font-size: 0.75rem; }
     
     .badge { padding: 0.2rem 0.5rem; border-radius: 99px; font-size: 0.75rem; font-weight: bold; }
@@ -115,7 +121,8 @@ export default function App() {
 
   const Dashboard = () => {
     const totalCost = licenses.reduce((sum, item) => sum + item.cost, 0);
-    const risks = complianceReport.filter(c => c.status === "Over-Licensed").length;
+    const risks = complianceReport.filter(c => c.status === "Under-licensed").length;
+    
     return (
         <div className="animate-fade">
             <h2>Dashboard</h2>
@@ -140,29 +147,22 @@ export default function App() {
   const InventoryView = () => {
       const [showModal, setShowModal] = useState(false);
       const [form, setForm] = useState({ productName: '', vendor: '', licenseType: 'Per-User', totalEntitlements: 1, cost: 0 });
-      const [editingId, setEditingId] = useState(null); // ID if editing, null if creating
-
-      // Search & Filter States
+      const [editingId, setEditingId] = useState(null);
       const [searchTerm, setSearchTerm] = useState('');
       const [typeFilter, setTypeFilter] = useState('All');
       const [expiryFilter, setExpiryFilter] = useState('All');
 
-      // Filter Logic
       const filteredLicenses = licenses.filter(l => {
           const matchesSearch = l.productName.toLowerCase().includes(searchTerm.toLowerCase()) ||
                                 l.vendor.toLowerCase().includes(searchTerm.toLowerCase());
           const matchesType = typeFilter === 'All' || l.licenseType === typeFilter;
-          
-          let matchesExpiry = true;
           const today = new Date();
-          // If expiryDate is missing or invalid, treat as far future unless filtering for Active
           const expDate = l.expiryDate ? new Date(l.expiryDate) : new Date('2099-12-31');
           const daysToExpiry = (expDate - today) / (1000 * 60 * 60 * 24);
-
+          let matchesExpiry = true;
           if (expiryFilter === 'Expiring Soon') matchesExpiry = daysToExpiry > 0 && daysToExpiry <= 90;
           else if (expiryFilter === 'Expired') matchesExpiry = daysToExpiry < 0;
           else if (expiryFilter === 'Active') matchesExpiry = daysToExpiry > 0;
-
           return matchesSearch && matchesType && matchesExpiry;
       });
 
@@ -180,7 +180,6 @@ export default function App() {
 
       const handleDelete = async (id) => {
           if (!window.confirm("Are you sure you want to delete this license?")) return;
-          
           if (DEMO_MODE) {
               setLicenses(licenses.filter(l => l.licenseId !== id));
           } else {
@@ -202,7 +201,6 @@ export default function App() {
           } else {
               const url = editingId ? `${API_ROOT}/inventory/licenses/${editingId}` : `${API_ROOT}/inventory/licenses`;
               const method = editingId ? 'PUT' : 'POST'; 
-              
               try {
                   await fetch(url, {
                     method: method,
@@ -211,8 +209,7 @@ export default function App() {
                   });
                   fetchData();
               } catch (err) {
-                  console.error("Save failed", err);
-                  alert("Failed to save. Ensure Backend supports Update (PUT).");
+                  alert("Failed to save.");
               }
           }
           setShowModal(false);
@@ -221,27 +218,15 @@ export default function App() {
       const handleFileUpload = async (event) => {
           const file = event.target.files[0];
           if (!file) return;
-
           const formData = new FormData();
           formData.append('file', file);
-
           if (!DEMO_MODE) {
               try {
                   const res = await fetch(`${API_ROOT}/inventory/import`, { method: 'POST', body: formData });
-                  if (res.ok) {
-                      const data = await res.json();
-                      alert(data.message || "Import Successful!");
-                      fetchData();
-                  } else {
-                      alert("Import Failed. Check file format.");
-                  }
-              } catch (err) {
-                  console.error(err);
-                  alert("Error importing file.");
-              }
-          } else {
-              alert("Import simulated in Demo Mode.");
-          }
+                  if (res.ok) { fetchData(); alert("Imported!"); } 
+                  else alert("Import Failed.");
+              } catch (err) { alert("Error importing file."); }
+          } else { alert("Import simulated in Demo Mode."); }
       };
 
       return (
@@ -255,7 +240,6 @@ export default function App() {
                   </div>
               </div>
 
-              {/* --- FILTER CONTROLS --- */}
               <div className="card" style={{padding:'1rem', display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(200px, 1fr))', gap:'1rem', marginBottom:'1.5rem', background:'#f8fafc'}}>
                   <div className="form-group" style={{marginBottom:0}}>
                       <label style={{fontSize:'0.8rem'}}>Search</label>
@@ -296,12 +280,7 @@ export default function App() {
                                       <td>{l.totalEntitlements}</td>
                                       <td>${l.cost}</td>
                                       <td>
-                                          {days < 0 
-                                            ? <span className="badge red">Expired</span> 
-                                            : days < 90 
-                                                ? <span className="badge yellow">{days} days</span> 
-                                                : <span className="badge gray">{new Date(l.expiryDate).toLocaleDateString()}</span>
-                                          }
+                                          {days < 0 ? <span className="badge red">Expired</span> : days < 90 ? <span className="badge yellow">{days} days</span> : <span className="badge gray">{new Date(l.expiryDate).toLocaleDateString()}</span>}
                                       </td>
                                       <td>
                                           <div className="action-group">
@@ -340,89 +319,51 @@ export default function App() {
   };
 
   const DeviceView = () => {
-      // States for App Installation Modal
       const [installModalId, setInstallModalId] = useState(null); 
       const [newApp, setNewApp] = useState({ productName: '', version: '1.0' });
-
-      // States for Device CRUD Modal
       const [showDeviceModal, setShowDeviceModal] = useState(false);
       const [deviceForm, setDeviceForm] = useState({ hostname: '', deviceType: 'Laptop', os: '', ownerUserId: '' });
       const [editingDeviceId, setEditingDeviceId] = useState(null);
 
-      // --- Device CRUD Handlers ---
-      const openCreateDevice = () => {
-          setDeviceForm({ hostname: '', deviceType: 'Laptop', os: '', ownerUserId: '' });
-          setEditingDeviceId(null);
-          setShowDeviceModal(true);
-      }
-
-      const openEditDevice = (dev) => {
-          setDeviceForm(dev);
-          setEditingDeviceId(dev.deviceId);
-          setShowDeviceModal(true);
-      }
+      const openCreateDevice = () => { setDeviceForm({ hostname: '', deviceType: 'Laptop', os: '', ownerUserId: '' }); setEditingDeviceId(null); setShowDeviceModal(true); }
+      const openEditDevice = (dev) => { setDeviceForm(dev); setEditingDeviceId(dev.deviceId); setShowDeviceModal(true); }
 
       const handleDeleteDevice = async (id) => {
           if (!window.confirm("Delete this device?")) return;
-          if (DEMO_MODE) {
-              setDevices(devices.filter(d => d.deviceId !== id));
-          } else {
-               // Assuming DELETE /devices/{id} exists
-               await fetch(`${API_ROOT}/inventory/devices/${id}`, { method: 'DELETE' });
-               fetchData();
-          }
+          if (DEMO_MODE) setDevices(devices.filter(d => d.deviceId !== id));
+          else { await fetch(`${API_ROOT}/inventory/devices/${id}`, { method: 'DELETE' }); fetchData(); }
       }
 
       const handleSaveDevice = async (e) => {
           e.preventDefault();
           if (DEMO_MODE) {
-              if (editingDeviceId) {
-                  setDevices(devices.map(d => d.deviceId === editingDeviceId ? { ...deviceForm, deviceId: editingDeviceId, installations: d.installations } : d));
-              } else {
-                  setDevices([...devices, { ...deviceForm, deviceId: Math.random(), installations: [] }]);
-              }
+              if (editingDeviceId) setDevices(devices.map(d => d.deviceId === editingDeviceId ? { ...deviceForm, deviceId: editingDeviceId, installations: d.installations } : d));
+              else setDevices([...devices, { ...deviceForm, deviceId: Math.random(), installations: [] }]);
           } else {
               const url = editingDeviceId ? `${API_ROOT}/inventory/devices/${editingDeviceId}` : `${API_ROOT}/inventory/devices`;
               const method = editingDeviceId ? 'PUT' : 'POST';
-              try {
-                  await fetch(url, {
-                      method: method,
-                      headers: {'Content-Type': 'application/json'},
-                      body: JSON.stringify(deviceForm)
-                  });
-                  fetchData();
-              } catch (err) {
-                  console.error(err);
-                  alert("Save failed. Backend may not support PUT.");
-              }
+              try { await fetch(url, { method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(deviceForm) }); fetchData(); } 
+              catch (err) { alert("Save failed."); }
           }
           setShowDeviceModal(false);
       }
 
-      // --- App Installation Handlers ---
       const handleAddApp = async (e) => {
           e.preventDefault();
           if(!DEMO_MODE) {
-              await fetch(`${API_ROOT}/inventory/devices/${installModalId}/installations`, {
-                  method: 'POST', headers: {'Content-Type': 'application/json'},
-                  body: JSON.stringify({ ...newApp })
-              });
+              await fetch(`${API_ROOT}/inventory/devices/${installModalId}/installations`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ ...newApp }) });
               fetchData();
           } else {
-              // Demo mode app add logic
               setDevices(devices.map(d => d.deviceId === installModalId ? { ...d, installations: [...(d.installations || []), newApp] } : d));
           }
-          setInstallModalId(null);
-          setNewApp({ productName: '', version: '1.0' });
+          setInstallModalId(null); setNewApp({ productName: '', version: '1.0' });
       };
 
       return (
           <div className="animate-fade">
               <div style={{display:'flex', justifyContent:'space-between', marginBottom:'1rem'}}>
                   <h2>Device Discovery</h2>
-                  <div className="action-group">
-                    <button className="btn" onClick={openCreateDevice}>+ Add Device</button>
-                  </div>
+                  <div className="action-group"><button className="btn" onClick={openCreateDevice}>+ Add Device</button></div>
               </div>
               <div className="card" style={{padding:0}}>
                   <table>
@@ -433,15 +374,7 @@ export default function App() {
                                   <td><b>{d.hostname}</b></td>
                                   <td>{d.ownerUserId || '-'}</td>
                                   <td>{d.os}</td>
-                                  <td>
-                                      {d.installations && d.installations.length > 0 ? (
-                                          d.installations.map((i, idx) => (
-                                              <span key={idx} style={{display:'inline-block', background:'#eff6ff', color:'#1d4ed8', fontSize:'0.75rem', padding:'2px 6px', borderRadius:'4px', marginRight:'4px', marginBottom:'2px'}}>
-                                                  {i.productName}
-                                              </span>
-                                          ))
-                                      ) : <span style={{color:'#94a3b8', fontSize:'0.8rem'}}>No Apps</span>}
-                                  </td>
+                                  <td>{d.installations && d.installations.length > 0 ? (d.installations.map((i, idx) => (<span key={idx} style={{display:'inline-block', background:'#eff6ff', color:'#1d4ed8', fontSize:'0.75rem', padding:'2px 6px', borderRadius:'4px', marginRight:'4px', marginBottom:'2px'}}>{i.productName}</span>))) : <span style={{color:'#94a3b8', fontSize:'0.8rem'}}>No Apps</span>}</td>
                                   <td>
                                       <div className="action-group">
                                           <button className="btn sm outline" onClick={() => setInstallModalId(d.deviceId)}>+ App</button>
@@ -454,40 +387,8 @@ export default function App() {
                       </tbody>
                   </table>
               </div>
-
-              {/* Add Installation Modal */}
-              {installModalId && (
-                  <div className="modal-overlay">
-                      <div className="modal">
-                          <h3>Record Software Install</h3>
-                          <form onSubmit={handleAddApp}>
-                              <div className="form-group"><label>Product Name</label><input required placeholder="e.g. Visual Studio 2022" onChange={e => setNewApp({...newApp, productName: e.target.value})} /></div>
-                              <div className="form-group"><label>Version</label><input required placeholder="e.g. 17.0" onChange={e => setNewApp({...newApp, version: e.target.value})} /></div>
-                              <div className="flex-end"><button type="button" className="btn outline" onClick={() => setInstallModalId(null)}>Cancel</button><button type="submit" className="btn">Record Install</button></div>
-                          </form>
-                      </div>
-                  </div>
-              )}
-
-              {/* Add/Edit Device Modal */}
-              {showDeviceModal && (
-                  <div className="modal-overlay">
-                      <div className="modal">
-                          <h3>{editingDeviceId ? 'Edit Device' : 'Add New Device'}</h3>
-                          <form onSubmit={handleSaveDevice}>
-                              <div className="form-group"><label>Hostname</label><input required value={deviceForm.hostname} onChange={e => setDeviceForm({...deviceForm, hostname: e.target.value})} /></div>
-                              <div className="form-group"><label>Device Type</label>
-                                  <select value={deviceForm.deviceType} onChange={e => setDeviceForm({...deviceForm, deviceType: e.target.value})}>
-                                      <option>Laptop</option><option>Server</option><option>VM</option><option>Mobile</option>
-                                  </select>
-                              </div>
-                              <div className="form-group"><label>OS</label><input required value={deviceForm.os} onChange={e => setDeviceForm({...deviceForm, os: e.target.value})} /></div>
-                              <div className="form-group"><label>Owner User ID (Email)</label><input value={deviceForm.ownerUserId} onChange={e => setDeviceForm({...deviceForm, ownerUserId: e.target.value})} /></div>
-                              <div className="flex-end"><button type="button" className="btn outline" onClick={() => setShowDeviceModal(false)}>Cancel</button><button type="submit" className="btn">Save Device</button></div>
-                          </form>
-                      </div>
-                  </div>
-              )}
+              {installModalId && ( <div className="modal-overlay"><div className="modal"><h3>Record Software Install</h3><form onSubmit={handleAddApp}><div className="form-group"><label>Product Name</label><input required placeholder="e.g. Visual Studio 2022" onChange={e => setNewApp({...newApp, productName: e.target.value})} /></div><div className="form-group"><label>Version</label><input required placeholder="e.g. 17.0" onChange={e => setNewApp({...newApp, version: e.target.value})} /></div><div className="flex-end"><button type="button" className="btn outline" onClick={() => setInstallModalId(null)}>Cancel</button><button type="submit" className="btn">Record Install</button></div></form></div></div> )}
+              {showDeviceModal && ( <div className="modal-overlay"><div className="modal"><h3>{editingDeviceId ? 'Edit Device' : 'Add New Device'}</h3><form onSubmit={handleSaveDevice}><div className="form-group"><label>Hostname</label><input required value={deviceForm.hostname} onChange={e => setDeviceForm({...deviceForm, hostname: e.target.value})} /></div><div className="form-group"><label>Device Type</label><select value={deviceForm.deviceType} onChange={e => setDeviceForm({...deviceForm, deviceType: e.target.value})}><option>Laptop</option><option>Server</option><option>VM</option><option>Mobile</option></select></div><div className="form-group"><label>OS</label><input required value={deviceForm.os} onChange={e => setDeviceForm({...deviceForm, os: e.target.value})} /></div><div className="form-group"><label>Owner User ID (Email)</label><input value={deviceForm.ownerUserId} onChange={e => setDeviceForm({...deviceForm, ownerUserId: e.target.value})} /></div><div className="flex-end"><button type="button" className="btn outline" onClick={() => setShowDeviceModal(false)}>Cancel</button><button type="submit" className="btn">Save Device</button></div></form></div></div> )}
           </div>
       );
   };
@@ -499,16 +400,19 @@ export default function App() {
             <table>
                 <thead><tr><th>Product</th><th>Type</th><th>Owned</th><th>Used</th><th>Gap</th><th>Status</th></tr></thead>
                 <tbody>
-                    {complianceReport.map((r, i) => (
-                        <tr key={i}>
-                            <td><b>{r.productName}</b></td>
-                            <td>{r.licenseType}</td>
-                            <td>{r.totalEntitlements}</td>
-                            <td>{r.usedLicenses}</td>
-                            <td style={{fontWeight:'bold', color: r.gap < 0 ? '#ef4444' : '#10b981'}}>{r.gap}</td>
-                            <td><span className={`badge ${r.status === 'Over-Licensed' ? 'red' : 'green'}`}>{r.status}</span></td>
-                        </tr>
-                    ))}
+                    {complianceReport.map((r, i) => {
+                        let badgeClass = 'green';
+                        if (r.status === 'Under-licensed') badgeClass = 'red';
+                        else if (r.status === 'Over-licensed') badgeClass = 'yellow';
+                        else if (r.status === 'Unused') badgeClass = 'gray';
+                        return (
+                            <tr key={i}>
+                                <td><b>{r.productName}</b></td><td>{r.licenseType}</td><td>{r.totalEntitlements}</td><td>{r.usedLicenses}</td>
+                                <td style={{fontWeight:'bold', color: r.gap < 0 ? '#ef4444' : '#10b981'}}>{r.gap}</td>
+                                <td><span className={`badge ${badgeClass}`}>{r.status}</span></td>
+                            </tr>
+                        );
+                    })}
                 </tbody>
             </table>
         </div>
@@ -517,17 +421,58 @@ export default function App() {
 
   const RenewalsView = () => {
     const [showForm, setShowForm] = useState(false);
-    const [task, setTask] = useState({ licenseId: 1, status: 'Pending', assignedTo: '', dueDate: '', costEstimate: 0 });
+    const [task, setTask] = useState({ licenseId: 1, status: 'Pending', assignedTo: '', dueDate: '', costEstimate: 0, quoteReference: '' });
 
     const handleSave = async (e) => {
       e.preventDefault();
+      
+      // FIX: Ensure empty date strings are converted to NULL before sending to .NET
+      const payload = {
+          ...task,
+          dueDate: task.dueDate === '' ? null : task.dueDate
+      };
+
       if (!DEMO_MODE) {
-        await fetch(`${API_ROOT}/compliance/renewals`, {
-            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(task)
-        });
-        fetchData();
+        try {
+            const res = await fetch(`${API_ROOT}/compliance/renewals`, { 
+                method: 'POST', 
+                headers: {'Content-Type': 'application/json'}, 
+                body: JSON.stringify(payload) 
+            });
+            
+            if(!res.ok) {
+                // FIXED: Check for JSON vs Text content
+                const contentType = res.headers.get("content-type");
+                if (contentType && contentType.includes("application/json")) {
+                    const errData = await res.json();
+                    console.error("Backend Error:", errData);
+                    alert(`Error: ${errData.message || 'Unknown Server Error'}\n${errData.error || ''}`);
+                } else {
+                    const errText = await res.text();
+                    console.error("Backend Error:", errText);
+                    alert(`Error: ${errText}`);
+                }
+            } else {
+                fetchData();
+                setShowForm(false);
+            }
+        } catch (err) {
+            console.error(err);
+            alert("Network Error.");
+        }
+      } else {
+        // Demo simulation
+        setRenewals([...renewals, { ...payload, taskId: Math.random() }]);
+        setShowForm(false);
       }
-      setShowForm(false);
+    };
+
+    const handleDecision = async (task, decision) => {
+        if (!window.confirm(`Are you sure you want to ${decision} this renewal?`)) return;
+        const newStatus = decision === 'Approve' ? 'Approved' : 'Rejected';
+        
+        // Demo logic only for now unless PUT endpoint is added
+        setRenewals(renewals.map(r => r.taskId === task.taskId ? { ...r, status: newStatus } : r));
     };
 
     return (
@@ -543,24 +488,42 @@ export default function App() {
                     <div className="form-group"><label>License ID</label><input type="number" required onChange={e => setTask({...task, licenseId: parseInt(e.target.value)})} /></div>
                     <div className="form-group"><label>Status</label>
                         <select onChange={e => setTask({...task, status: e.target.value})}>
-                            <option>Pending</option><option>QuoteRequested</option><option>Approved</option>
+                            <option>Pending</option><option>QuoteRequested</option>
                         </select>
                     </div>
                     <div className="form-group"><label>Assigned To</label><input onChange={e => setTask({...task, assignedTo: e.target.value})} /></div>
-                    <div className="form-group"><label>Due Date</label><input type="date" required onChange={e => setTask({...task, dueDate: e.target.value})} /></div>
+                    <div className="form-group"><label>Due Date</label><input type="date" onChange={e => setTask({...task, dueDate: e.target.value})} /></div>
                     <div className="form-group"><label>Est. Cost</label><input type="number" onChange={e => setTask({...task, costEstimate: parseFloat(e.target.value)})} /></div>
+                    <div className="form-group"><label>Quote Link / Ref #</label><input placeholder="e.g. Q-9923 or URL" onChange={e => setTask({...task, quoteReference: e.target.value})} /></div>
                     <div style={{gridColumn:'1/-1', textAlign:'right'}}><button type="button" className="btn outline" style={{marginRight:'1rem'}} onClick={()=>setShowForm(false)}>Cancel</button><button type="submit" className="btn">Save Task</button></div>
                 </form>
             </div>
          )}
          <div className="card" style={{padding:0}}>
             <table>
-                <thead><tr><th>ID</th><th>License ID</th><th>Status</th><th>Assigned To</th><th>Due Date</th><th>Est. Cost</th></tr></thead>
+                <thead><tr><th>ID</th><th>License</th><th>Status</th><th>Assigned</th><th>Due Date</th><th>Quote</th><th>Cost</th><th>Actions</th></tr></thead>
                 <tbody>
                     {renewals.map(r => (
                         <tr key={r.taskId}>
-                            <td>#{r.taskId}</td><td>Lic-{r.licenseId}</td><td><span className="badge yellow">{r.status}</span></td>
-                            <td>{r.assignedTo}</td><td>{new Date(r.dueDate).toLocaleDateString()}</td><td>${r.costEstimate}</td>
+                            <td>#{r.taskId}</td>
+                            <td>Lic-{r.licenseId}</td>
+                            <td>
+                                <span className={`badge ${r.status === 'Approved' ? 'green' : r.status === 'Rejected' ? 'red' : 'yellow'}`}>
+                                    {r.status}
+                                </span>
+                            </td>
+                            <td>{r.assignedTo}</td>
+                            <td>{r.dueDate ? new Date(r.dueDate).toLocaleDateString() : '-'}</td>
+                            <td>{r.quoteReference || <span style={{color:'#cbd5e1'}}>--</span>}</td>
+                            <td>${r.costEstimate}</td>
+                            <td>
+                                {(r.status === 'Pending' || r.status === 'QuoteRequested') && (
+                                    <div className="action-group">
+                                        <button className="btn sm success" onClick={() => handleDecision(r, 'Approve')}>Approve</button>
+                                        <button className="btn sm danger" onClick={() => handleDecision(r, 'Reject')}>Reject</button>
+                                    </div>
+                                )}
+                            </td>
                         </tr>
                     ))}
                 </tbody>
